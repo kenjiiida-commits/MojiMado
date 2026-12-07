@@ -1,0 +1,387 @@
+"""もじ窓の画面"""
+
+import subprocess
+import sys
+import traceback
+
+from PySide6.QtCore import QObject, QProcess, Qt, QTimer, Signal
+from PySide6.QtGui import QFont, QIcon
+from PySide6.QtWidgets import (
+    QApplication, QButtonGroup, QCheckBox, QFrame, QGridLayout, QGroupBox,
+    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
+    QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget,
+)
+
+from mojimado import APP_ID, APP_NAME, VERSION, actions, detect
+
+STYLE = """
+QMainWindow { background: #f6f8fb; }
+QGroupBox { font-weight: bold; border: 1px solid #c9d3e0; border-radius: 8px;
+            margin-top: 14px; padding: 10px; background: white; }
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; color: #2b4a7a; }
+QPushButton { padding: 6px 14px; border-radius: 6px; border: 1px solid #9fb2cc;
+              background: #eef3fa; }
+QPushButton:hover { background: #dde8f6; }
+QPushButton#big { font-size: 16px; font-weight: bold; padding: 10px 24px;
+                  background: #2f6fd0; color: white; border: none; }
+QPushButton#big:hover { background: #255bb0; }
+QPushButton#big:disabled { background: #9db6dc; }
+QLabel#ok { color: #1c8a3c; font-weight: bold; }
+QLabel#ng { color: #c0392b; font-weight: bold; }
+QLabel#info { color: #555; }
+QLabel#trial { background: #fff3c4; color: #7a5a00; padding: 6px; border-radius: 6px; }
+"""
+
+
+class Runner(QObject):
+    """手順を1つずつ実行する。お試しモードでは何も変更しない。"""
+    log = Signal(str)
+    finished = Signal(bool)
+
+    def __init__(self, steps, trial):
+        super().__init__()
+        self.steps = list(steps)
+        self.trial = trial
+        self.index = 0
+        self.ok = True
+        self.proc = None
+
+    def start(self):
+        QTimer.singleShot(0, self._next)
+
+    def _next(self):
+        if self.index >= len(self.steps):
+            self.finished.emit(self.ok)
+            return
+        step = self.steps[self.index]
+        n = f"[{self.index + 1}/{len(self.steps)}]"
+        if self.trial:
+            self.log.emit(f"{n} {step.label}\n      （お試し）実際には行いません: {step.show}")
+            self.index += 1
+            QTimer.singleShot(150, self._next)
+            return
+        self.log.emit(f"{n} {step.label} …")
+        if step.kind == "py":
+            try:
+                msg = step.payload()
+                self.log.emit(f"      ○ {msg}")
+            except Exception as e:
+                self.ok = False
+                self.log.emit(f"      × うまくいきませんでした: {e}")
+            self.index += 1
+            QTimer.singleShot(0, self._next)
+        else:
+            self.proc = QProcess(self)
+            self.proc.setProcessChannelMode(QProcess.MergedChannels)
+            self.proc.readyReadStandardOutput.connect(self._read)
+            self.proc.finished.connect(self._done)
+            self.proc.errorOccurred.connect(self._error)
+            self.proc.start(step.payload[0], step.payload[1:])
+
+    def _read(self):
+        text = bytes(self.proc.readAllStandardOutput()).decode(errors="ignore")
+        for line in text.splitlines():
+            if line.strip():
+                self.log.emit("      " + line.rstrip())
+
+    def _done(self, code, _status):
+        if code == 0:
+            self.log.emit("      ○ できました")
+        else:
+            self.ok = False
+            if code in (126, 127) and self.steps[self.index].payload[0] == "pkexec":
+                self.log.emit("      × パスワード入力がキャンセルされたか、許可されませんでした")
+            else:
+                self.log.emit(f"      × うまくいきませんでした（終了コード {code}）")
+        self.index += 1
+        QTimer.singleShot(0, self._next)
+
+    def _error(self, err):
+        if err == QProcess.FailedToStart:
+            self.ok = False
+            self.log.emit(f"      × コマンドが見つかりません: {self.steps[self.index].payload[0]}")
+            self.index += 1
+            QTimer.singleShot(0, self._next)
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, trial=False):
+        super().__init__()
+        self.setWindowTitle(f"{APP_NAME} v{VERSION} — 日本語入力をかんたん設定")
+        self.setWindowIcon(QIcon.fromTheme(APP_ID))
+        self.resize(760, 860)
+        self.runner = None
+        self.status = None
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        body = QWidget()
+        scroll.setWidget(body)
+        self.setCentralWidget(scroll)
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(18, 14, 18, 18)
+
+        title = QLabel(f"<span style='font-size:22px;font-weight:bold;color:#2b4a7a'>"
+                       f"{APP_NAME}</span>　<span style='color:#666'>"
+                       f"日本語が打てるようにする窓</span>")
+        lay.addWidget(title)
+
+        top = QHBoxLayout()
+        self.trial_box = QCheckBox("お試しモード（何も変更せず、やることだけ見る）")
+        self.trial_box.setChecked(trial)
+        self.trial_box.toggled.connect(self._update_trial_label)
+        top.addWidget(self.trial_box)
+        top.addStretch()
+        lay.addLayout(top)
+        self.trial_label = QLabel("お試しモード中です。ボタンを押しても、パソコンの設定は変わりません。")
+        self.trial_label.setObjectName("trial")
+        lay.addWidget(self.trial_label)
+
+        # 1. 今の状態
+        self.status_box = QGroupBox("① 今の状態")
+        self.status_grid = QGridLayout(self.status_box)
+        lay.addWidget(self.status_box)
+
+        # 2. おまかせ設定
+        setup = QGroupBox("② おまかせ設定")
+        sl = QVBoxLayout(setup)
+        sl.addWidget(QLabel("日本語入力のしくみ:"))
+        fw_row = QHBoxLayout()
+        self.rb_ibus = QRadioButton("IBus（Ubuntu標準）")
+        self.rb_fcitx = QRadioButton("Fcitx5（KDEなど）")
+        self.fw_group = QButtonGroup(self)
+        self.fw_group.addButton(self.rb_ibus)
+        self.fw_group.addButton(self.rb_fcitx)
+        self.rb_ibus.toggled.connect(self._update_options)
+        fw_row.addWidget(self.rb_ibus)
+        fw_row.addWidget(self.rb_fcitx)
+        fw_row.addStretch()
+        sl.addLayout(fw_row)
+        self.fw_hint = QLabel()
+        self.fw_hint.setObjectName("info")
+        sl.addWidget(self.fw_hint)
+
+        self.cb_install = QCheckBox("Mozc（日本語変換）を入れる")
+        self.cb_keys = QCheckBox("半角/全角キーで日本語と英字を切り替えられるようにする")
+        self.cb_only = QCheckBox("　└ Mozc を入力ソースの一番目にして、すぐ日本語が打てるようにする（おすすめ）")
+        self.cb_hira = QCheckBox("Mozc を最初からひらがなで始める（英字のまま問題を防ぐ）")
+        for cb in (self.cb_install, self.cb_keys, self.cb_only, self.cb_hira):
+            cb.setChecked(True)
+            sl.addWidget(cb)
+        self.cb_keys.toggled.connect(self._update_options)
+
+        btn_row = QHBoxLayout()
+        self.go_btn = QPushButton("おまかせで設定する")
+        self.go_btn.setObjectName("big")
+        self.go_btn.clicked.connect(self.run_setup)
+        btn_row.addStretch()
+        btn_row.addWidget(self.go_btn)
+        btn_row.addStretch()
+        sl.addLayout(btn_row)
+        lay.addWidget(setup)
+
+        # 3. 記録
+        logbox = QGroupBox("③ やったこと")
+        ll = QVBoxLayout(logbox)
+        self.log = QPlainTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMinimumHeight(170)
+        self.log.setFont(QFont("Monospace", 9))
+        ll.addWidget(self.log)
+        lay.addWidget(logbox)
+
+        # 4. ためし打ち
+        test = QGroupBox("④ ためし打ち")
+        tl = QVBoxLayout(test)
+        self.test_hint = QLabel()
+        self.test_hint.setWordWrap(True)
+        tl.addWidget(self.test_hint)
+        self.test_edit = QLineEdit()
+        self.test_edit.setPlaceholderText("ここをクリックして、日本語を打ってみよう（例: にほんご → 日本語）")
+        self.test_edit.setMinimumHeight(36)
+        f = self.test_edit.font()
+        f.setPointSize(f.pointSize() + 3)
+        self.test_edit.setFont(f)
+        tl.addWidget(self.test_edit)
+        lay.addWidget(test)
+
+        # 5. 困ったとき
+        help_box = QGroupBox("⑤ 困ったとき")
+        hl = QVBoxLayout(help_box)
+        help_text = QLabel(
+            "・設定したのに日本語にならない → <b>一度ログアウトして入り直す</b>と、確実に反映されます。<br>"
+            "・画面右上に「あ」「A」が出ていれば、日本語入力は動いています。<br>"
+            "・英語キーボード（US）の人は、<b>Super（Windows）キー＋スペース</b>で切り替えます。<br>"
+            "・元の設定に戻したいときは、下の「元に戻す」を押してください。")
+        help_text.setWordWrap(True)
+        help_text.setTextFormat(Qt.RichText)
+        hl.addWidget(help_text)
+        hrow = QHBoxLayout()
+        self.mozc_btn = QPushButton("Mozcの細かい設定を開く")
+        self.mozc_btn.clicked.connect(self.open_mozc_settings)
+        self.restore_btn = QPushButton("元に戻す")
+        self.restore_btn.clicked.connect(self.run_restore)
+        self.logout_btn = QPushButton("ログアウトする")
+        self.logout_btn.clicked.connect(self.logout)
+        for b in (self.mozc_btn, self.restore_btn, self.logout_btn):
+            hrow.addWidget(b)
+        hrow.addStretch()
+        hl.addLayout(hrow)
+        lay.addWidget(help_box)
+        lay.addStretch()
+
+        self.refresh()
+        self._update_trial_label()
+
+    # ---------- 表示 ----------
+
+    def _update_trial_label(self):
+        self.trial_label.setVisible(self.trial_box.isChecked())
+
+    def _update_options(self):
+        ibus = self.rb_ibus.isChecked()
+        self.cb_hira.setEnabled(ibus)
+        self.cb_only.setEnabled(ibus and self.cb_keys.isChecked() and detect.is_gnome())
+        if self.status:
+            rec = "IBus" if self.status.recommended == "ibus" else "Fcitx5"
+            self.fw_hint.setText(f"このパソコンでは {rec} がおすすめです。迷ったらそのままでOK。")
+
+    def refresh(self):
+        self.status = detect.collect()
+        grid = self.status_grid
+        while grid.count():
+            w = grid.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        for row, c in enumerate(self.status.checks):
+            mark = QLabel("○" if c.ok else "×" if c.ok is False else "・")
+            mark.setObjectName("ok" if c.ok else "ng" if c.ok is False else "info")
+            name = QLabel(c.label)
+            val = QLabel(c.value)
+            val.setWordWrap(True)
+            if c.hint and c.ok is False:
+                val.setToolTip(c.hint)
+                val.setText(f"{c.value}<br><span style='color:#888;font-size:11px'>{c.hint}</span>")
+            grid.addWidget(mark, row, 0)
+            grid.addWidget(name, row, 1)
+            grid.addWidget(val, row, 2)
+        grid.setColumnStretch(2, 1)
+        again = QPushButton("もう一度しらべる")
+        again.clicked.connect(self.refresh)
+        grid.addWidget(again, len(self.status.checks), 2, Qt.AlignRight)
+
+        if self.runner is None:
+            (self.rb_ibus if self.status.recommended == "ibus" else self.rb_fcitx).setChecked(True)
+        if self.status.layout == "us":
+            self.test_hint.setText("Super（Windows）キー＋スペースで日本語と英字を切り替えて、打ってみましょう。")
+        else:
+            self.test_hint.setText("<b>半角/全角</b>キーを押して日本語に切り替えて、打ってみましょう。")
+        self.restore_btn.setEnabled(actions.has_backup())
+        self._update_options()
+
+    def add_log(self, text):
+        self.log.appendPlainText(text)
+        sb = self.log.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
+    # ---------- 実行 ----------
+
+    def _run(self, steps, title):
+        if self.runner is not None:
+            return
+        if not steps:
+            self.add_log("やることはありません。もう設定済みのようです。")
+            return
+        trial = self.trial_box.isChecked()
+        self.add_log(f"── {title}{'（お試し）' if trial else ''} ──")
+        self.go_btn.setEnabled(False)
+        self.restore_btn.setEnabled(False)
+        self.runner = Runner(steps, trial)
+        self.runner.log.connect(self.add_log)
+        self.runner.finished.connect(lambda ok: self._finished(ok, trial))
+        self.runner.start()
+
+    def run_setup(self):
+        fw = "ibus" if self.rb_ibus.isChecked() else "fcitx5"
+        if not self.trial_box.isChecked() and self.status and self.status.framework \
+                and self.status.framework != fw:
+            r = QMessageBox.question(
+                self, APP_NAME,
+                "今使っている入力のしくみとは別のものを選んでいます。\n"
+                "切り替えてもよいですか？（ログアウト後に切り替わります）")
+            if r != QMessageBox.Yes:
+                return
+        steps = actions.build_steps(
+            fw,
+            install=self.cb_install.isChecked(),
+            keys=self.cb_keys.isChecked(),
+            only_mozc=self.cb_only.isChecked() and self.cb_only.isEnabled(),
+            hiragana=self.cb_hira.isChecked() and fw == "ibus",
+            layout=self.status.layout if self.status else "",
+        )
+        self._run(steps, "おまかせ設定")
+
+    def run_restore(self):
+        r = QMessageBox.question(self, APP_NAME,
+                                 "もじ窓が変えた設定を、元に戻しますか？\n"
+                                 "（入れたMozcはそのまま残ります）")
+        if r == QMessageBox.Yes:
+            self._run(actions.build_restore_steps(), "元に戻す")
+
+    def _finished(self, ok, trial):
+        self.runner = None
+        self.go_btn.setEnabled(True)
+        if trial:
+            self.add_log("お試しなので、何も変更していません。\n")
+        elif ok:
+            self.add_log("すべて終わりました。下の「ためし打ち」で打ってみてください。\n"
+                         "うまくいかなければ、一度ログアウトして入り直してください。\n")
+        else:
+            self.add_log("うまくいかなかった作業があります。上の × の行を見てください。\n")
+        self.refresh()
+
+    # ---------- その他のボタン ----------
+
+    def open_mozc_settings(self):
+        for cmd in (["/usr/lib/mozc/mozc_tool", "--mode=config_dialog"],
+                    ["fcitx5-config-qt"]):
+            try:
+                subprocess.Popen(cmd, start_new_session=True,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                return
+            except FileNotFoundError:
+                continue
+        QMessageBox.information(self, APP_NAME,
+                                "設定画面が見つかりません。先に「おまかせで設定する」でMozcを入れてください。")
+
+    def logout(self):
+        r = QMessageBox.question(self, APP_NAME,
+                                 "ログアウトします。開いている作業は保存しましたか？")
+        if r == QMessageBox.Yes:
+            for cmd in (["gnome-session-quit", "--logout", "--no-prompt"],
+                        ["qdbus", "org.kde.Shutdown", "/Shutdown", "logout"]):
+                try:
+                    subprocess.Popen(cmd)
+                    return
+                except FileNotFoundError:
+                    continue
+
+
+def run():
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setDesktopFileName(APP_ID)
+    app.setStyleSheet(STYLE)
+    trial = "--trial" in sys.argv or "--otameshi" in sys.argv
+    try:
+        w = MainWindow(trial=trial)
+    except Exception:
+        QMessageBox.critical(None, APP_NAME, traceback.format_exc())
+        return 1
+    w.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(run())

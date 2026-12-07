@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=MojiMado
+Name[ja]=もじ窓
+Comment=Set up Japanese input easily
+Comment[ja]=日本語入力をかんたんに設定
+Exec=mojimado
+Icon=mojimado
+Terminal=false
+Categories=Settings;Utility;
+Keywords=japanese;input;mozc;ibus;fcitx;日本語;入力;

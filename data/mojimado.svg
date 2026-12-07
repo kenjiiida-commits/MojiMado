@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <rect x="8" y="12" width="112" height="104" rx="14" fill="#2f6fd0"/>
+  <rect x="8" y="12" width="112" height="22" rx="14" fill="#1f4f9e"/>
+  <rect x="8" y="26" width="112" height="8" fill="#1f4f9e"/>
+  <circle cx="24" cy="23" r="4" fill="#ffffff" opacity="0.8"/>
+  <circle cx="37" cy="23" r="4" fill="#ffffff" opacity="0.8"/>
+  <rect x="20" y="42" width="88" height="62" rx="8" fill="#ffffff"/>
+  <text x="64" y="90" font-size="50" font-family="Noto Sans CJK JP, sans-serif"
+        font-weight="bold" text-anchor="middle" fill="#2f6fd0">あ</text>
+</svg>
