@@ -13,7 +13,8 @@ mkdir -p "$BUILD/DEBIAN" \
          "$BUILD/usr/bin" \
          "$BUILD/usr/share/applications" \
          "$BUILD/usr/share/icons/hicolor/scalable/apps" \
-         "$BUILD/usr/share/doc/$PKG"
+         "$BUILD/usr/share/doc/$PKG" \
+         "$BUILD/usr/share/mado-jisho"
 
 cp -r mojimado "$BUILD/usr/lib/$PKG/"
 find "$BUILD" -name "__pycache__" -prune -exec rm -rf {} +
@@ -28,6 +29,8 @@ chmod 755 "$BUILD/usr/bin/$PKG"
 cp data/mojimado.desktop "$BUILD/usr/share/applications/"
 cp data/mojimado.svg "$BUILD/usr/share/icons/hicolor/scalable/apps/"
 cp LICENSE "$BUILD/usr/share/doc/$PKG/copyright"
+# 窓シリーズ共通の辞書パック（うち窓も使う）
+cp data/mado-jisho/*.tsv "$BUILD/usr/share/mado-jisho/"
 
 # アプリセンターで文字化けしないよう、説明は英語
 cat > "$BUILD/DEBIAN/control" <<EOF
@@ -43,8 +46,11 @@ Homepage: https://github.com/kenjiiida-commits/MojiMado
 Description: Easy Japanese input setup for Ubuntu
  MojiMado checks your Japanese input status (IBus or Fcitx5),
  installs Mozc, enables the Hankaku/Zenkaku key, and makes Mozc
- start in Hiragana mode. Includes a trial mode that changes nothing
- and a restore button. Part of the Mado series.
+ start in Hiragana mode. It also adds dictionary packs (legal terms,
+ Linux terms and more) to the Mozc user dictionary with one click,
+ and links to UchiMado, the typing practice app.
+ Includes a trial mode that changes nothing and a restore button.
+ Part of the Mado series.
 EOF
 
 cat > "$BUILD/DEBIAN/postinst" <<'EOF'

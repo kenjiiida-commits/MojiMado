@@ -4,15 +4,15 @@ import subprocess
 import sys
 import traceback
 
-from PySide6.QtCore import QObject, QProcess, Qt, QTimer, Signal
-from PySide6.QtGui import QFont, QIcon
+from PySide6.QtCore import QObject, QProcess, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QIcon
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QFrame, QGridLayout, QGroupBox,
+    QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
     QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from mojimado import APP_ID, APP_NAME, VERSION, actions, detect
+from mojimado import APP_ID, APP_NAME, VERSION, actions, detect, mozcdict, packs, renkei
 
 STYLE = """
 QMainWindow { background: #f6f8fb; }
@@ -206,8 +206,53 @@ class MainWindow(QMainWindow):
         tl.addWidget(self.test_edit)
         lay.addWidget(test)
 
-        # 5. 困ったとき
-        help_box = QGroupBox("⑤ 困ったとき")
+        # 5. 辞書パック
+        jisho = QGroupBox("⑤ 辞書パック（Mozcに言葉を追加）")
+        jl = QVBoxLayout(jisho)
+        jl.addWidget(QLabel("入れたい辞書を選んでください。自分で登録した単語は消えません。"))
+        self.pack_boxes = {}
+        for pk in packs.PACKS:
+            cb = QCheckBox()
+            cb.setChecked(pk.default)
+            self.pack_boxes[pk.pid] = cb
+            jl.addWidget(cb)
+            d = QLabel(f"　　{pk.desc}")
+            d.setObjectName("info")
+            d.setWordWrap(True)
+            jl.addWidget(d)
+        jrow = QHBoxLayout()
+        self.pack_add_btn = QPushButton("選んだ辞書をMozcに入れる")
+        self.pack_add_btn.clicked.connect(self.run_pack_install)
+        self.pack_del_btn = QPushButton("選んだ辞書を外す")
+        self.pack_del_btn.clicked.connect(self.run_pack_remove)
+        self.pack_manual_btn = QPushButton("手動で入れる")
+        self.pack_manual_btn.setToolTip("Mozcの辞書ツールと辞書ファイルの場所を開きます")
+        self.pack_manual_btn.clicked.connect(self.open_manual_import)
+        for b in (self.pack_add_btn, self.pack_del_btn, self.pack_manual_btn):
+            jrow.addWidget(b)
+        jrow.addStretch()
+        jl.addLayout(jrow)
+        self.pack_hint = QLabel()
+        self.pack_hint.setObjectName("info")
+        self.pack_hint.setWordWrap(True)
+        jl.addWidget(self.pack_hint)
+        lay.addWidget(jisho)
+
+        # 6. うち窓
+        uchi = QGroupBox("⑥ タイピング練習（うち窓）")
+        ul = QHBoxLayout(uchi)
+        self.uchi_mode = QComboBox()
+        for mode, label in renkei.UCHI_MODES:
+            self.uchi_mode.addItem(label, mode)
+        self.uchi_btn = QPushButton("うち窓で練習する")
+        self.uchi_btn.clicked.connect(self.open_uchimado)
+        ul.addWidget(self.uchi_mode)
+        ul.addWidget(self.uchi_btn)
+        ul.addStretch()
+        lay.addWidget(uchi)
+
+        # 7. 困ったとき
+        help_box = QGroupBox("⑦ 困ったとき")
         hl = QVBoxLayout(help_box)
         help_text = QLabel(
             "・設定したのに日本語にならない → <b>一度ログアウトして入り直す</b>と、確実に反映されます。<br>"
@@ -279,6 +324,22 @@ class MainWindow(QMainWindow):
             self.test_hint.setText("<b>半角/全角</b>キーを押して日本語に切り替えて、打ってみましょう。")
         self.restore_btn.setEnabled(actions.has_backup())
         self._update_options()
+        self._refresh_packs()
+        renkei.write_status(self.status)
+
+    def _refresh_packs(self):
+        installed = set(mozcdict.installed_packs())
+        for pk in packs.PACKS:
+            n = packs.count_words(pk)
+            mark = "　✔ 入っています" if pk.name in installed else ""
+            self.pack_boxes[pk.pid].setText(f"{pk.name}（{n:,}語）{mark}")
+        mozc_ok = detect.package_installed("ibus-mozc") or detect.package_installed("fcitx5-mozc")
+        self.pack_add_btn.setEnabled(mozc_ok and self.runner is None)
+        self.pack_del_btn.setEnabled(bool(installed) and self.runner is None)
+        if not mozc_ok:
+            self.pack_hint.setText("先に②の「おまかせで設定する」でMozcを入れてください。")
+        else:
+            self.pack_hint.setText(f"辞書の保存場所: {mozcdict.db_path()}（入れる前に自動でバックアップします）")
 
     def add_log(self, text):
         self.log.appendPlainText(text)
@@ -297,6 +358,8 @@ class MainWindow(QMainWindow):
         self.add_log(f"── {title}{'（お試し）' if trial else ''} ──")
         self.go_btn.setEnabled(False)
         self.restore_btn.setEnabled(False)
+        self.pack_add_btn.setEnabled(False)
+        self.pack_del_btn.setEnabled(False)
         self.runner = Runner(steps, trial)
         self.runner.log.connect(self.add_log)
         self.runner.finished.connect(lambda ok: self._finished(ok, trial))
@@ -341,6 +404,74 @@ class MainWindow(QMainWindow):
             self.add_log("うまくいかなかった作業があります。上の × の行を見てください。\n")
         self.refresh()
 
+    # ---------- 辞書パック ----------
+
+    def _selected_packs(self):
+        return [pk for pk in packs.PACKS if self.pack_boxes[pk.pid].isChecked()]
+
+    def run_pack_install(self):
+        sel = self._selected_packs()
+        if not sel:
+            self.add_log("入れる辞書が選ばれていません。")
+            return
+        missing = [pk.name for pk in sel if not packs.pack_file(pk).exists()]
+        if missing:
+            self.add_log("辞書ファイルが見つかりません: " + "、".join(missing))
+            return
+        items = [(pk.name, str(packs.pack_file(pk))) for pk in sel]
+        names = "、".join(pk.name for pk in sel)
+        step = actions.Step(f"辞書をMozcに入れる（{names}）", "py",
+                            lambda: mozcdict.install_packs(items),
+                            f"{mozcdict.db_path()} に {names} を追加")
+        self._run([step], "辞書パック")
+
+    def run_pack_remove(self):
+        installed = set(mozcdict.installed_packs())
+        sel = [pk.name for pk in self._selected_packs() if pk.name in installed]
+        if not sel:
+            self.add_log("選んだ辞書のうち、入っているものはありません。")
+            return
+        if not self.trial_box.isChecked():
+            r = QMessageBox.question(self, APP_NAME, "次の辞書をMozcから外しますか？\n" + "\n".join(sel))
+            if r != QMessageBox.Yes:
+                return
+        step = actions.Step("辞書をMozcから外す（" + "、".join(sel) + "）", "py",
+                            lambda: mozcdict.remove_packs(sel), "、".join(sel) + " を外す")
+        self._run([step], "辞書パック")
+
+    def open_manual_import(self):
+        opened = False
+        try:
+            subprocess.Popen(["/usr/lib/mozc/mozc_tool", "--mode=dictionary_tool"],
+                             start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            opened = True
+        except FileNotFoundError:
+            pass
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(packs.jisho_dir())))
+        QMessageBox.information(
+            self, APP_NAME,
+            ("Mozcの辞書ツールを開きました。\n\n" if opened else "") +
+            "1. 辞書ツールの「管理」→「新規辞書にインポート」を選びます\n"
+            "2. 開いたフォルダの辞書ファイル（.tsv）を選びます\n"
+            "3. 辞書の名前を付けて「インポート」を押します\n"
+            "4. 最後に「保存」を押して閉じれば完了です")
+
+    # ---------- うち窓 ----------
+
+    def open_uchimado(self):
+        mode = self.uchi_mode.currentData()
+        if renkei.uchimado_installed():
+            renkei.launch_uchimado(mode)
+            self.add_log(f"うち窓を開きました（{self.uchi_mode.currentText()}）")
+            return
+        r = QMessageBox.question(
+            self, APP_NAME,
+            "うち窓（タイピング練習）はまだ入っていません。\n"
+            "うち窓のページを開きますか？")
+        if r == QMessageBox.Yes:
+            QDesktopServices.openUrl(QUrl(renkei.UCHIMADO_URL))
+
     # ---------- その他のボタン ----------
 
     def open_mozc_settings(self):
@@ -369,6 +500,12 @@ class MainWindow(QMainWindow):
 
 
 def run():
+    if "--status" in sys.argv:
+        # 画面を出さずに状態を調べて status.json を書く（うち窓などから使う）
+        import json
+        data = renkei.write_status(detect.collect())
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+        return 0
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setDesktopFileName(APP_ID)
