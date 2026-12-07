@@ -25,7 +25,7 @@ Ubuntu（GNOME）では IBus、Kubuntu・KDE では Fcitx5 をおすすめとし
 ## 入れ方
 
 ```
-sudo apt install ./mojimado_0.3.1_all.deb
+sudo apt install ./mojimado_0.3.2_all.deb
 ```
 
 いれ窓を使えば、DEBファイルをダブルクリックするだけで入れられます。

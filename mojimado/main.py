@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import time
 import traceback
 
 from PySide6.QtCore import QObject, QProcess, Qt, QTimer, QUrl, Signal
@@ -9,7 +10,7 @@ from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
-    QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget,
+    QProgressBar, QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from mojimado import APP_ID, APP_NAME, VERSION, actions, detect, fonts, mozcdict, packs, renkei
@@ -30,6 +31,7 @@ QLabel#ok { color: #1c8a3c; font-weight: bold; }
 QLabel#ng { color: #c0392b; font-weight: bold; }
 QLabel#info { color: #555; }
 QLabel#trial { background: #fff3c4; color: #7a5a00; padding: 6px; border-radius: 6px; }
+QFrame#busy { background: #e8f0fc; border-top: 2px solid #2f6fd0; }
 """
 
 
@@ -37,6 +39,7 @@ class Runner(QObject):
     """手順を1つずつ実行する。お試しモードでは何も変更しない。"""
     log = Signal(str)
     finished = Signal(bool)
+    progress = Signal(str, int)   # (いま何をしているか, 0〜100。-1 は「進み具合不明」)
 
     def __init__(self, steps, trial):
         super().__init__()
@@ -45,6 +48,8 @@ class Runner(QObject):
         self.index = 0
         self.ok = True
         self.proc = None
+        self._buf = ""
+        self._last_logged = -10
 
     def start(self):
         QTimer.singleShot(0, self._next)
@@ -61,6 +66,7 @@ class Runner(QObject):
             QTimer.singleShot(150, self._next)
             return
         self.log.emit(f"{n} {step.label} …")
+        self.progress.emit(f"{n} {step.label}", -1)
         if step.kind == "py":
             try:
                 msg = step.payload()
@@ -76,13 +82,45 @@ class Runner(QObject):
             self.proc.readyReadStandardOutput.connect(self._read)
             self.proc.finished.connect(self._done)
             self.proc.errorOccurred.connect(self._error)
-            self.proc.start(step.payload[0], step.payload[1:])
+            args = list(step.payload[1:])
+            if "apt-get" in args:
+                # apt の進み具合を「dlstatus:」「pmstatus:」の行で受け取る
+                i = args.index("apt-get") + 1
+                args[i:i] = ["-o", "APT::Status-Fd=1"]
+            self._buf = ""
+            self._last_logged = -10
+            self.proc.start(step.payload[0], args)
 
     def _read(self):
-        text = bytes(self.proc.readAllStandardOutput()).decode(errors="ignore")
-        for line in text.splitlines():
-            if line.strip():
-                self.log.emit("      " + line.rstrip())
+        self._buf += bytes(self.proc.readAllStandardOutput()).decode(errors="ignore")
+        *lines, self._buf = self._buf.split("\n")
+        for line in lines:
+            line = line.rstrip()
+            if not line.strip():
+                continue
+            if line.startswith(("dlstatus:", "pmstatus:")):
+                self._apt_status(line)
+            else:
+                self.log.emit("      " + line)
+
+    def _apt_status(self, line):
+        parts = line.split(":", 3)
+        if len(parts) < 4:
+            return
+        kind, _, pct, msg = parts
+        try:
+            pct = float(pct)
+        except ValueError:
+            return
+        if kind == "dlstatus":
+            overall, phase = pct * 0.6, "ダウンロード中"
+        else:
+            overall, phase = 60 + pct * 0.4, "インストール中"
+        n = f"[{self.index + 1}/{len(self.steps)}]"
+        self.progress.emit(f"{n} {phase}: {msg}", int(overall))
+        if overall - self._last_logged >= 10:
+            self._last_logged = overall
+            self.log.emit(f"      … {phase} {pct:.0f}%")
 
     def _done(self, code, _status):
         if code == 0:
@@ -119,7 +157,29 @@ class MainWindow(QMainWindow):
         scroll.setFrameShape(QFrame.NoFrame)
         body = QWidget()
         scroll.setWidget(body)
-        self.setCentralWidget(scroll)
+        outer = QWidget()
+        ol = QVBoxLayout(outer)
+        ol.setContentsMargins(0, 0, 0, 0)
+        ol.setSpacing(0)
+        ol.addWidget(scroll, 1)
+        # 作業中だけ出る、画面下の進み具合バー
+        self.busy_bar = QFrame()
+        self.busy_bar.setObjectName("busy")
+        bl = QVBoxLayout(self.busy_bar)
+        bl.setContentsMargins(14, 8, 14, 10)
+        self.busy_label = QLabel()
+        self.busy_label.setWordWrap(True)
+        self.busy_progress = QProgressBar()
+        self.busy_progress.setTextVisible(True)
+        bl.addWidget(self.busy_label)
+        bl.addWidget(self.busy_progress)
+        self.busy_bar.hide()
+        ol.addWidget(self.busy_bar)
+        self.setCentralWidget(outer)
+        self.busy_timer = QTimer(self)
+        self.busy_timer.timeout.connect(self._tick)
+        self.busy_started = 0
+        self.busy_text = ""
         lay = QVBoxLayout(body)
         lay.setContentsMargins(18, 14, 18, 18)
 
@@ -437,7 +497,14 @@ class MainWindow(QMainWindow):
         self.font_alias_del_btn.setEnabled(False)
         self.runner = Runner(steps, trial)
         self.runner.log.connect(self.add_log)
+        self.runner.progress.connect(self._on_progress)
         self.runner.finished.connect(lambda ok: self._finished(ok, trial))
+        self.busy_started = time.monotonic()
+        self.busy_text = title
+        self.busy_progress.setRange(0, 0)
+        self.busy_bar.show()
+        self.busy_timer.start(1000)
+        self._tick()
         self.runner.start()
 
     def run_setup(self):
@@ -467,7 +534,24 @@ class MainWindow(QMainWindow):
         if r == QMessageBox.Yes:
             self._run(actions.build_restore_steps(), "元に戻す")
 
+    def _on_progress(self, text, pct):
+        self.busy_text = text
+        if pct < 0:
+            self.busy_progress.setRange(0, 0)       # 動き続ける縞模様（進み具合不明）
+        else:
+            self.busy_progress.setRange(0, 100)
+            self.busy_progress.setValue(pct)
+        self._tick()
+
+    def _tick(self):
+        sec = int(time.monotonic() - self.busy_started)
+        m, s = divmod(sec, 60)
+        el = f"{m}分{s:02d}秒" if m else f"{s}秒"
+        self.busy_label.setText(f"<b>作業中です。そのままお待ちください</b>（経過 {el}）<br>{self.busy_text}")
+
     def _finished(self, ok, trial):
+        self.busy_timer.stop()
+        self.busy_bar.hide()
         self.runner = None
         self.go_btn.setEnabled(True)
         if trial:
