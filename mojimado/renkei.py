@@ -10,7 +10,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from mojimado import VERSION, detect, mozcdict
+from mojimado import VERSION, detect, fonts, mozcdict
 
 STATUS_FILE = Path.home() / ".config" / "mojimado" / "status.json"
 UCHIMADO_URL = "https://github.com/kenjiiida-commits/UchiMado"
@@ -25,6 +25,7 @@ UCHI_MODES = [
 
 def write_status(st):
     data = {
+        "schema": 1,      # キーの名前を変えるときだけ番号を上げる（うつし窓・うち窓が読んでいる）
         "app": "mojimado",
         "version": VERSION,
         "updated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -37,6 +38,8 @@ def write_status(st):
         "japanese_ready": bool(st.framework) and (
             detect.package_installed("ibus-mozc") or detect.package_installed("fcitx5-mozc")),
         "dict_packs": mozcdict.installed_packs(),
+        "font_sets": [fs.fid for fs in fonts.FONT_SETS if fonts.installed(fs)],
+        "font_aliases": fonts.aliases_enabled(),
     }
     try:
         STATUS_FILE.parent.mkdir(parents=True, exist_ok=True)

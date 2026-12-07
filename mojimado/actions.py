@@ -213,7 +213,8 @@ def build_restore_steps():
                            "sources", value], f"sources = {value}"))
 
     for key, label in (("mozc_ibus_config", "Mozcの「最初からひらがな」設定"),
-                       ("fcitx5_profile", "Fcitx5の設定")):
+                       ("fcitx5_profile", "Fcitx5の設定"),
+                       ("fontconfig_windows", "フォントの置き換え設定")):
         if key not in data:
             continue
         info = data[key]
@@ -227,6 +228,8 @@ def build_restore_steps():
                 shutil.copy2(info["backup"], p)
             elif p.exists():
                 p.unlink()
+            if key == "fontconfig_windows" and shutil.which("fc-cache"):
+                subprocess.run(["fc-cache", "-f"], capture_output=True)
             if key == "fcitx5_profile" and shutil.which("fcitx5"):
                 subprocess.Popen(["fcitx5", "-d"], stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, start_new_session=True)

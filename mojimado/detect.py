@@ -16,8 +16,10 @@ def _run(cmd, timeout=5):
     """コマンドを実行して標準出力を返す。失敗したら空文字。"""
     if not shutil.which(cmd[0]):
         return ""
+    # 日本語環境では apt などの表示が日本語になるので、英語で受け取る
+    env = dict(os.environ, LC_ALL="C", LANG="C", LANGUAGE="C")
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
         return r.stdout.strip()
     except Exception:
         return ""

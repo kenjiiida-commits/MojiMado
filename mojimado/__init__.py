@@ -2,4 +2,4 @@
 
 APP_NAME = "もじ窓"
 APP_ID = "mojimado"
-VERSION = "0.2.0"
+VERSION = "0.3.1"

@@ -5,14 +5,14 @@ import sys
 import traceback
 
 from PySide6.QtCore import QObject, QProcess, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QFont, QIcon
+from PySide6.QtGui import QDesktopServices, QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QGroupBox,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit,
     QPushButton, QRadioButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
-from mojimado import APP_ID, APP_NAME, VERSION, actions, detect, mozcdict, packs, renkei
+from mojimado import APP_ID, APP_NAME, VERSION, actions, detect, fonts, mozcdict, packs, renkei
 
 STYLE = """
 QMainWindow { background: #f6f8fb; }
@@ -105,15 +105,16 @@ class Runner(QObject):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, trial=False):
+    def __init__(self, trial=False, page=None):
         super().__init__()
+        self.start_page = page
         self.setWindowTitle(f"{APP_NAME} v{VERSION} — 日本語入力をかんたん設定")
         self.setWindowIcon(QIcon.fromTheme(APP_ID))
         self.resize(760, 860)
         self.runner = None
         self.status = None
 
-        scroll = QScrollArea()
+        scroll = self.scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         body = QWidget()
@@ -144,7 +145,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.status_box)
 
         # 2. おまかせ設定
-        setup = QGroupBox("② おまかせ設定")
+        setup = self.setup_box = QGroupBox("② おまかせ設定")
         sl = QVBoxLayout(setup)
         sl.addWidget(QLabel("日本語入力のしくみ:"))
         fw_row = QHBoxLayout()
@@ -207,7 +208,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(test)
 
         # 5. 辞書パック
-        jisho = QGroupBox("⑤ 辞書パック（Mozcに言葉を追加）")
+        jisho = self.jisho_box = QGroupBox("⑤ 辞書パック（Mozcに言葉を追加）")
         jl = QVBoxLayout(jisho)
         jl.addWidget(QLabel("入れたい辞書を選んでください。自分で登録した単語は消えません。"))
         self.pack_boxes = {}
@@ -238,8 +239,48 @@ class MainWindow(QMainWindow):
         jl.addWidget(self.pack_hint)
         lay.addWidget(jisho)
 
-        # 6. うち窓
-        uchi = QGroupBox("⑥ タイピング練習（うち窓）")
+        # 6. フォント
+        fbox = self.font_box = QGroupBox("⑥ フォント（Windowsに似た文字）")
+        fl = QVBoxLayout(fbox)
+        note = QLabel("Windowsのフォントはライセンスの都合でコピーできないので、"
+                      "無料で使える似たフォントを入れます。")
+        note.setWordWrap(True)
+        fl.addWidget(note)
+        self.font_boxes = {}
+        self.font_samples = {}
+        for fs in fonts.FONT_SETS:
+            cb = QCheckBox()
+            cb.setChecked(fs.default)
+            self.font_boxes[fs.fid] = cb
+            fl.addWidget(cb)
+            d = QLabel(f"　　{fs.instead_of}。{fs.desc}")
+            d.setObjectName("info")
+            d.setWordWrap(True)
+            fl.addWidget(d)
+            s = QLabel()
+            s.setWordWrap(True)
+            self.font_samples[fs.fid] = s
+            fl.addWidget(s)
+        self.cb_alias = QCheckBox("「MS ゴシック」「メイリオ」などの名前を、似たフォントで表示する（おすすめ）")
+        self.cb_alias.setChecked(True)
+        fl.addWidget(self.cb_alias)
+        frow = QHBoxLayout()
+        self.font_add_btn = QPushButton("選んだフォントを入れる")
+        self.font_add_btn.clicked.connect(self.run_font_install)
+        self.font_alias_del_btn = QPushButton("置き換え設定を外す")
+        self.font_alias_del_btn.clicked.connect(self.run_font_alias_remove)
+        frow.addWidget(self.font_add_btn)
+        frow.addWidget(self.font_alias_del_btn)
+        frow.addStretch()
+        fl.addLayout(frow)
+        self.font_hint = QLabel()
+        self.font_hint.setObjectName("info")
+        self.font_hint.setWordWrap(True)
+        fl.addWidget(self.font_hint)
+        lay.addWidget(fbox)
+
+        # 7. うち窓
+        uchi = self.uchi_box = QGroupBox("⑦ タイピング練習（うち窓）")
         ul = QHBoxLayout(uchi)
         self.uchi_mode = QComboBox()
         for mode, label in renkei.UCHI_MODES:
@@ -252,7 +293,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(uchi)
 
         # 7. 困ったとき
-        help_box = QGroupBox("⑦ 困ったとき")
+        help_box = QGroupBox("⑧ 困ったとき")
         hl = QVBoxLayout(help_box)
         help_text = QLabel(
             "・設定したのに日本語にならない → <b>一度ログアウトして入り直す</b>と、確実に反映されます。<br>"
@@ -278,6 +319,18 @@ class MainWindow(QMainWindow):
 
         self.refresh()
         self._update_trial_label()
+        if self.start_page:
+            QTimer.singleShot(200, lambda: self.go_page(self.start_page))
+
+    def go_page(self, page):
+        """--page=fonts などで、その場所までスクロールして目立たせる"""
+        box = {"input": self.setup_box, "fonts": self.font_box,
+               "dict": self.jisho_box, "typing": self.uchi_box}.get(page)
+        if box is None:
+            return
+        self.scroll.verticalScrollBar().setValue(max(0, box.y() - 10))
+        box.setStyleSheet("QGroupBox { border: 2px solid #2f6fd0; }")
+        QTimer.singleShot(2500, lambda: box.setStyleSheet(""))
 
     # ---------- 表示 ----------
 
@@ -325,7 +378,27 @@ class MainWindow(QMainWindow):
         self.restore_btn.setEnabled(actions.has_backup())
         self._update_options()
         self._refresh_packs()
+        self._refresh_fonts()
         renkei.write_status(self.status)
+
+    def _refresh_fonts(self):
+        db_families = set(QFontDatabase.families())
+        for fs in fonts.FONT_SETS:
+            ok = fonts.installed(fs)
+            self.font_boxes[fs.fid].setText(f"{fs.name}{'　✔ 入っています' if ok else ''}")
+            fam = next((f for f in fs.families if f in db_families), None)
+            s = self.font_samples[fs.fid]
+            if fam:
+                s.setText("　　" + fs.sample)
+                s.setFont(QFont(fam, 12))
+                s.show()
+            else:
+                s.hide()
+        self.font_add_btn.setEnabled(self.runner is None)
+        self.font_alias_del_btn.setEnabled(fonts.aliases_enabled() and self.runner is None)
+        self.font_hint.setText(
+            "置き換え設定: " + ("オン" if fonts.aliases_enabled() else "オフ")
+            + "。入れたあと、開いているソフト（LibreOfficeなど）は一度閉じて開き直してください。")
 
     def _refresh_packs(self):
         installed = set(mozcdict.installed_packs())
@@ -360,6 +433,8 @@ class MainWindow(QMainWindow):
         self.restore_btn.setEnabled(False)
         self.pack_add_btn.setEnabled(False)
         self.pack_del_btn.setEnabled(False)
+        self.font_add_btn.setEnabled(False)
+        self.font_alias_del_btn.setEnabled(False)
         self.runner = Runner(steps, trial)
         self.runner.log.connect(self.add_log)
         self.runner.finished.connect(lambda ok: self._finished(ok, trial))
@@ -457,6 +532,18 @@ class MainWindow(QMainWindow):
             "3. 辞書の名前を付けて「インポート」を押します\n"
             "4. 最後に「保存」を押して閉じれば完了です")
 
+    # ---------- フォント ----------
+
+    def run_font_install(self):
+        sel = [fs for fs in fonts.FONT_SETS if self.font_boxes[fs.fid].isChecked()]
+        steps = fonts.build_steps(sel, aliases=self.cb_alias.isChecked())
+        self._run(steps, "フォント")
+
+    def run_font_alias_remove(self):
+        step = actions.Step("フォントの置き換え設定を外す", "py", fonts.remove_aliases,
+                            f"{fonts.FONTCONFIG_FILE} を消す")
+        self._run([step], "フォント")
+
     # ---------- うち窓 ----------
 
     def open_uchimado(self):
@@ -511,8 +598,12 @@ def run():
     app.setDesktopFileName(APP_ID)
     app.setStyleSheet(STYLE)
     trial = "--trial" in sys.argv or "--otameshi" in sys.argv
+    page = None
+    for a in sys.argv[1:]:
+        if a.startswith("--page="):
+            page = a.split("=", 1)[1]
     try:
-        w = MainWindow(trial=trial)
+        w = MainWindow(trial=trial, page=page)
     except Exception:
         QMessageBox.critical(None, APP_NAME, traceback.format_exc())
         return 1

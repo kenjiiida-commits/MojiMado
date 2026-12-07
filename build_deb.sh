@@ -40,7 +40,7 @@ Section: utils
 Priority: optional
 Architecture: all
 Depends: python3 (>= 3.10), python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, policykit-1 | pkexec
-Recommends: im-config
+Recommends: im-config, fontconfig
 Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
 Homepage: https://github.com/kenjiiida-commits/MojiMado
 Description: Easy Japanese input setup for Ubuntu
@@ -48,6 +48,8 @@ Description: Easy Japanese input setup for Ubuntu
  installs Mozc, enables the Hankaku/Zenkaku key, and makes Mozc
  start in Hiragana mode. It also adds dictionary packs (legal terms,
  Linux terms and more) to the Mozc user dictionary with one click,
+ installs free fonts similar to Windows fonts (BIZ UD, IPAex, Noto CJK,
+ Liberation, Carlito) with font name substitution for Windows documents,
  and links to UchiMado, the typing practice app.
  Includes a trial mode that changes nothing and a restore button.
  Part of the Mado series.
